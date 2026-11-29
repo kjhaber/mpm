@@ -60,6 +60,9 @@ static int mpm_la_auth(const char *reason) {
 		dispatch_semaphore_signal(done);
 	}];
 	dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+	// Using ctx after the wait keeps ARC from releasing it (which would cancel
+	// the evaluation) while the dialog is up.
+	[ctx invalidate];
 	return result;
 }
 
