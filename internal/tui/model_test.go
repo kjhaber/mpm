@@ -935,3 +935,55 @@ func TestDeleteRepoRemovesTouchID(t *testing.T) {
 		t.Fatal("item kept after delete")
 	}
 }
+
+func TestTouchIDAskedOncePerRepoAfterFailedDelete(t *testing.T) {
+	e := newEnv(t)
+	e.seed()
+	f := touchidtest.NewFake()
+	f.Items["web"] = "pw"
+	e.deps.Keyring = f
+	m := New(e.deps, Options{})
+	press(m, k("x"), k("y"))
+	mustContain(t, m, "contains secrets")
+	press(m, enter)
+	mustContain(t, m, "gh")
+	if f.Gets != 1 {
+		t.Fatalf("Gets=%d, want Touch ID once per repo", f.Gets)
+	}
+}
+
+func TestTypedPasswordTypoKeepsKeychainItem(t *testing.T) {
+	e := newEnv(t)
+	e.seed()
+	f := touchidtest.NewFake()
+	f.Items["web"] = "pw"
+	e.deps.Keyring = f
+	m := New(e.deps, Options{})
+	press(m, enter, esc) // Touch ID unlocks web
+	m.passwords = passwordCacheType{}
+	f.GetErr = touchid.ErrCancelled
+	press(m, enter) // cancelled: typed prompt
+	typ(m, "nope")
+	press(m, enter)
+	mustContain(t, m, "wrong password")
+	if !f.Enabled("web") {
+		t.Fatal("typo in a typed password removed the Keychain item")
+	}
+}
+
+func TestDeleteRepoStaleTouchIDRemovedAndReprompts(t *testing.T) {
+	e := newEnv(t)
+	_ = e.store.Create("tmp", "pw")
+	f := touchidtest.NewFake()
+	f.Items["tmp"] = "old"
+	e.deps.Keyring = f
+	m := New(e.deps, Options{})
+	press(m, k("x"), k("y"))
+	mustContain(t, m, "was rejected and has been removed")
+	mustContain(t, m, "Password for tmp")
+	typ(m, "pw")
+	press(m, enter)
+	if names, _ := e.store.List(); len(names) != 0 {
+		t.Fatalf("repo not deleted: %v", names)
+	}
+}

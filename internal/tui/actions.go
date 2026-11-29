@@ -53,12 +53,29 @@ func (m *Model) withPassword(repo string, fn func(pw string)) {
 	}
 	if k := m.deps.Keyring; k != nil && k.Enabled(repo) {
 		if pw, err := k.Get(repo); err == nil {
-			m.fromKeyring[repo] = true
+			m.passwords[repo], m.fromKeyring[repo] = pw, true
 			fn(pw)
 			return
 		}
 	}
-	m.ask("Password for "+repo+": ", true, fn)
+	m.ask("Password for "+repo+": ", true, func(pw string) {
+		delete(m.fromKeyring, repo)
+		fn(pw)
+	})
+}
+
+// rejected forgets a password that failed to open repo. If it came from Touch
+// ID, the Keychain item is removed, the message line says so, and it reports
+// true.
+func (m *Model) rejected(repo string) bool {
+	delete(m.passwords, repo)
+	if !m.fromKeyring[repo] {
+		return false
+	}
+	delete(m.fromKeyring, repo)
+	_ = m.deps.Keyring.Remove(repo)
+	m.msg = cli.RejectedNotice(repo)
+	return true
 }
 
 func (m *Model) enterRepo(repo string) {
@@ -70,13 +87,9 @@ func (m *Model) openRepo(repo, pw string) {
 	if err != nil {
 		delete(m.passwords, repo)
 		m.msg = errText(err)
-		if m.fromKeyring[repo] && errors.Is(err, errBadPassword) {
-			delete(m.fromKeyring, repo)
-			_ = m.deps.Keyring.Remove(repo)
-			m.msg = cli.RejectedNotice(repo)
-		}
 		m.nextScreen, m.startSecret = screenSecrets, ""
 		if errors.Is(err, errBadPassword) {
+			_ = m.rejected(repo)
 			m.ask("Password for "+repo+": ", true, func(pw string) { m.openRepo(repo, pw) })
 		}
 		return
@@ -174,6 +187,9 @@ func (m *Model) deleteRepo(name string) {
 	m.withPassword(name, func(pw string) {
 		if err := m.deps.Store.Delete(name, pw); err != nil {
 			m.msg = errText(err)
+			if errors.Is(err, errBadPassword) && m.rejected(name) {
+				m.deleteRepo(name) // ask for the typed password instead
+			}
 			return
 		}
 		delete(m.passwords, name)
