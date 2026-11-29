@@ -9,15 +9,19 @@ import (
 	"syscall"
 
 	"golang.org/x/term"
+
+	"github.com/kjhaber/mpm/internal/touchid"
 )
 
-// PasswordSource supplies repository passwords from MPM_PASSWORD or a hidden
-// prompt, caching prompted passwords in memory per repository.
+// PasswordSource supplies repository passwords from MPM_PASSWORD, Touch ID or a
+// hidden prompt, caching them in memory per repository.
 type PasswordSource struct {
-	Env    func(string) string
-	Prompt func(label string) (string, error)
+	Env     func(string) string
+	Prompt  func(label string) (string, error)
+	Keyring touchid.Unlocker // nil disables Touch ID
 
-	cache map[string]string
+	cache       map[string]string
+	fromKeyring map[string]bool
 }
 
 // Get returns the password for repo.
@@ -28,6 +32,16 @@ func (p *PasswordSource) Get(repo string) (string, error) {
 	if pw, ok := p.cache[repo]; ok {
 		return pw, nil
 	}
+	if p.Keyring != nil && p.Keyring.Enabled(repo) {
+		if pw, err := p.Keyring.Get(repo); err == nil {
+			p.remember(repo, pw)
+			if p.fromKeyring == nil {
+				p.fromKeyring = map[string]bool{}
+			}
+			p.fromKeyring[repo] = true
+			return pw, nil
+		}
+	}
 	if p.Prompt == nil {
 		return "", errors.New("no password available: set MPM_PASSWORD or run on a terminal")
 	}
@@ -35,15 +49,49 @@ func (p *PasswordSource) Get(repo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	p.remember(repo, pw)
+	return pw, nil
+}
+
+func (p *PasswordSource) remember(repo, pw string) {
 	if p.cache == nil {
 		p.cache = map[string]string{}
 	}
 	p.cache[repo] = pw
-	return pw, nil
+}
+
+// Typed returns MPM_PASSWORD or a prompted password, bypassing the cache and
+// Touch ID (used when storing a password for Touch ID).
+func (p *PasswordSource) Typed(repo string) (string, error) {
+	if v := p.Env("MPM_PASSWORD"); v != "" {
+		return v, nil
+	}
+	if p.Prompt == nil {
+		return "", errors.New("no password available: set MPM_PASSWORD or run on a terminal")
+	}
+	return p.Prompt(fmt.Sprintf("Password for %s: ", repo))
 }
 
 // Forget drops a cached password (e.g. after it proved wrong).
 func (p *PasswordSource) Forget(repo string) { delete(p.cache, repo) }
+
+// Rejected handles a password that failed to open repo: it is forgotten and,
+// if it came from Touch ID, removed from the Keychain. It returns a notice for
+// the user in that case, else "".
+func (p *PasswordSource) Rejected(repo string) string {
+	p.Forget(repo)
+	if !p.fromKeyring[repo] {
+		return ""
+	}
+	delete(p.fromKeyring, repo)
+	_ = p.Keyring.Remove(repo)
+	return RejectedNotice(repo)
+}
+
+// RejectedNotice tells the user a stored Touch ID password was removed.
+func RejectedNotice(repo string) string {
+	return fmt.Sprintf("stored Touch ID password for %s was rejected and has been removed; re-enable with: mpm repo touchid enable --repo %s", repo, repo)
+}
 
 // GetNew returns a password for a new repository, prompting twice for confirmation.
 func (p *PasswordSource) GetNew(repo string) (string, error) {

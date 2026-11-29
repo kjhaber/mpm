@@ -6,6 +6,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kjhaber/mpm/internal/touchid"
+	"github.com/kjhaber/mpm/internal/touchid/touchidtest"
 )
 
 func envOf(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -97,4 +100,88 @@ func TestGuardTerminalStopDisarms(t *testing.T) {
 	stop := guardTerminal(func() { t.Error("restore ran after stop") }, func(os.Signal) { t.Error("reraised after stop") })
 	stop()
 	time.Sleep(50 * time.Millisecond)
+}
+
+func TestGetUsesTouchIDBeforePrompt(t *testing.T) {
+	f := touchidtest.NewFake()
+	f.Items["r"] = "kpw"
+	p := &PasswordSource{Env: envOf(nil), Keyring: f,
+		Prompt: func(string) (string, error) { t.Fatal("should not prompt"); return "", nil }}
+	for range 2 {
+		if got, err := p.Get("r"); err != nil || got != "kpw" {
+			t.Fatalf("%q %v", got, err)
+		}
+	}
+	if f.Gets != 1 {
+		t.Fatalf("Gets=%d", f.Gets)
+	}
+}
+
+func TestGetEnvSkipsTouchID(t *testing.T) {
+	f := touchidtest.NewFake()
+	f.Items["r"] = "kpw"
+	p := &PasswordSource{Env: envOf(map[string]string{"MPM_PASSWORD": "e"}), Keyring: f}
+	if got, err := p.Get("r"); err != nil || got != "e" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if f.Gets != 0 {
+		t.Fatalf("Gets=%d", f.Gets)
+	}
+}
+
+func TestGetNotEnabledPrompts(t *testing.T) {
+	f := touchidtest.NewFake()
+	p := &PasswordSource{Env: envOf(nil), Keyring: f, Prompt: func(string) (string, error) { return "typed", nil }}
+	if got, err := p.Get("r"); err != nil || got != "typed" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if f.Gets != 0 {
+		t.Fatalf("Gets=%d", f.Gets)
+	}
+}
+
+func TestGetTouchIDFailureFallsBackToPrompt(t *testing.T) {
+	f := touchidtest.NewFake()
+	f.Items["r"] = "kpw"
+	f.GetErr = touchid.ErrCancelled
+	p := &PasswordSource{Env: envOf(nil), Keyring: f, Prompt: func(string) (string, error) { return "typed", nil }}
+	if got, err := p.Get("r"); err != nil || got != "typed" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if n := p.Rejected("r"); n != "" {
+		t.Fatalf("notice for typed password: %q", n)
+	}
+	if !f.Enabled("r") {
+		t.Fatal("typed password rejection removed the keychain item")
+	}
+}
+
+func TestRejectedRemovesKeychainPassword(t *testing.T) {
+	f := touchidtest.NewFake()
+	f.Items["r"] = "kpw"
+	prompts := 0
+	p := &PasswordSource{Env: envOf(nil), Keyring: f, Prompt: func(string) (string, error) { prompts++; return "typed", nil }}
+	_, _ = p.Get("r")
+	want := "stored Touch ID password for r was rejected and has been removed; re-enable with: mpm repo touchid enable --repo r"
+	if n := p.Rejected("r"); n != want {
+		t.Fatalf("notice %q", n)
+	}
+	if f.Enabled("r") {
+		t.Fatal("item not removed")
+	}
+	if got, _ := p.Get("r"); got != "typed" || prompts != 1 {
+		t.Fatalf("after rejection: %q prompts=%d", got, prompts)
+	}
+}
+
+func TestTypedIgnoresKeyringAndCache(t *testing.T) {
+	f := touchidtest.NewFake()
+	f.Items["r"] = "kpw"
+	p := &PasswordSource{Env: envOf(nil), Keyring: f, Prompt: func(string) (string, error) { return "typed", nil }}
+	if got, err := p.Typed("r"); err != nil || got != "typed" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if f.Gets != 0 {
+		t.Fatalf("Gets=%d", f.Gets)
+	}
 }
