@@ -1,5 +1,8 @@
 version: 2
 
+# Keep all build output under the gitignored build/ directory.
+dist: build/dist
+
 before:
   hooks:
     - go mod tidy
@@ -8,19 +11,35 @@ before:
     - sh -c 'go run ./cmd/mpm completion bash > build/completions/mpm.bash'
     - sh -c 'go run ./cmd/mpm completion fish > build/completions/mpm.fish'
 
+# Darwin builds use cgo for Touch ID (Keychain + LocalAuthentication), so the
+# release runs on macOS; amd64 is cross-compiled with clang -arch.
 builds:
-  - main: ./cmd/mpm
+  - id: linux
+    main: ./cmd/mpm
     binary: mpm
-    ldflags:
+    ldflags: &ldflags
       - -s -w -X main.version={{.Version}}
     env:
       - CGO_ENABLED=0
-    goos:
-      - darwin
-      - linux
-    goarch:
-      - amd64
-      - arm64
+    goos: [linux]
+    goarch: [amd64, arm64]
+  - id: darwin-arm64
+    main: ./cmd/mpm
+    binary: mpm
+    ldflags: *ldflags
+    env:
+      - CGO_ENABLED=1
+    goos: [darwin]
+    goarch: [arm64]
+  - id: darwin-amd64
+    main: ./cmd/mpm
+    binary: mpm
+    ldflags: *ldflags
+    env:
+      - CGO_ENABLED=1
+      - CC=clang -arch x86_64
+    goos: [darwin]
+    goarch: [amd64]
 
 archives:
   - formats:
