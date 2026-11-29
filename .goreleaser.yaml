@@ -12,7 +12,8 @@ before:
     - sh -c 'go run ./cmd/mpm completion fish > build/completions/mpm.fish'
 
 # Darwin builds use cgo for Touch ID (Keychain + LocalAuthentication), so the
-# release runs on macOS; amd64 is cross-compiled with clang -arch.
+# release runs on macOS; amd64 is cross-compiled with clang -arch. Pin the
+# minimum macOS (Go 1.26 needs 12) so binaries don't require the runner's OS.
 builds:
   - id: linux
     main: ./cmd/mpm
@@ -29,6 +30,7 @@ builds:
     ldflags: *ldflags
     env:
       - CGO_ENABLED=1
+      - MACOSX_DEPLOYMENT_TARGET=12.0
     goos: [darwin]
     goarch: [arm64]
   - id: darwin-amd64
@@ -38,6 +40,7 @@ builds:
     env:
       - CGO_ENABLED=1
       - CC=clang -arch x86_64
+      - MACOSX_DEPLOYMENT_TARGET=12.0
     goos: [darwin]
     goarch: [amd64]
 
