@@ -14,6 +14,7 @@ import (
 	"github.com/kjhaber/mpm/internal/config"
 	"github.com/kjhaber/mpm/internal/crypt"
 	"github.com/kjhaber/mpm/internal/fuzzy"
+	"github.com/kjhaber/mpm/internal/touchid"
 	"github.com/kjhaber/mpm/internal/vault"
 )
 
@@ -29,7 +30,8 @@ type Options struct {
 type Deps struct {
 	Store       *vault.Store
 	Clip        clip.Clipboard
-	EnvPassword string // MPM_PASSWORD; when set, no password prompts for existing repos
+	EnvPassword string           // MPM_PASSWORD; when set, no password prompts for existing repos
+	Keyring     touchid.Unlocker // Touch ID unlock; nil disables it
 	StatePath   string
 	// RunEditor opens path in $EDITOR and later delivers done(err) as a message.
 	RunEditor func(path string, done func(error) tea.Msg) tea.Cmd
@@ -85,8 +87,9 @@ type Model struct {
 	confirmLabel string
 	confirmFn    confirmedFunc
 
-	msg       string
-	passwords passwordCacheType
+	msg         string
+	passwords   passwordCacheType
+	fromKeyring map[string]bool // repos whose cached password came from Touch ID
 
 	nextScreen  screen // where a successful repo open lands
 	startSecret string
@@ -101,7 +104,7 @@ type Model struct {
 
 // New builds the model, navigating to any pre-selected repo/secret.
 func New(deps Deps, opts Options) *Model {
-	m := &Model{deps: deps, passwords: passwordCacheType{}, nextScreen: screenSecrets}
+	m := &Model{deps: deps, passwords: passwordCacheType{}, fromKeyring: map[string]bool{}, nextScreen: screenSecrets}
 	m.filterInput = textinput.New()
 	m.filterInput.Prompt = "/"
 	if opts.Resume && opts.Repo == "" && deps.StatePath != "" {

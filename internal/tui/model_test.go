@@ -13,6 +13,8 @@ import (
 	"github.com/kjhaber/mpm/internal/clip"
 	"github.com/kjhaber/mpm/internal/config"
 	"github.com/kjhaber/mpm/internal/crypt"
+	"github.com/kjhaber/mpm/internal/touchid"
+	"github.com/kjhaber/mpm/internal/touchid/touchidtest"
 	"github.com/kjhaber/mpm/internal/vault"
 )
 
@@ -851,4 +853,85 @@ func TestFieldsHintMentionsGenerate(t *testing.T) {
 	e := newEnv(t)
 	m := openFields(t, e)
 	mustContain(t, m, "p generate")
+}
+
+func TestTouchIDOpensRepoWithoutPrompt(t *testing.T) {
+	e := newEnv(t)
+	e.seed()
+	f := touchidtest.NewFake()
+	f.Items["web"] = "pw"
+	e.deps.Keyring = f
+	m := New(e.deps, Options{})
+	press(m, enter)
+	mustContain(t, m, "gh")
+	mustNotContain(t, m, "Password for")
+	press(m, esc, enter)
+	mustContain(t, m, "gh")
+	if f.Gets != 1 {
+		t.Fatalf("Gets=%d", f.Gets)
+	}
+}
+
+func TestTouchIDFailureShowsPrompt(t *testing.T) {
+	e := newEnv(t)
+	e.seed()
+	f := touchidtest.NewFake()
+	f.Items["web"] = "pw"
+	f.GetErr = touchid.ErrCancelled
+	e.deps.Keyring = f
+	m := New(e.deps, Options{})
+	press(m, enter)
+	mustContain(t, m, "Password for web")
+	typ(m, "pw")
+	press(m, enter)
+	mustContain(t, m, "gh")
+}
+
+func TestTouchIDStalePasswordRemovedAndReprompts(t *testing.T) {
+	e := newEnv(t)
+	e.seed()
+	f := touchidtest.NewFake()
+	f.Items["web"] = "old"
+	e.deps.Keyring = f
+	m := New(e.deps, Options{})
+	press(m, enter)
+	mustContain(t, m, "was rejected and has been removed")
+	mustContain(t, m, "Password for web")
+	if f.Enabled("web") {
+		t.Fatal("stale item kept")
+	}
+	typ(m, "pw")
+	press(m, enter)
+	mustContain(t, m, "gh")
+}
+
+func TestTouchIDEnvPasswordSkipsTouchID(t *testing.T) {
+	e := newEnv(t)
+	e.seed()
+	f := touchidtest.NewFake()
+	f.Items["web"] = "pw"
+	e.deps.Keyring = f
+	e.deps.EnvPassword = "pw"
+	m := New(e.deps, Options{})
+	press(m, enter)
+	mustContain(t, m, "gh")
+	if f.Gets != 0 {
+		t.Fatalf("Gets=%d", f.Gets)
+	}
+}
+
+func TestDeleteRepoRemovesTouchID(t *testing.T) {
+	e := newEnv(t)
+	_ = e.store.Create("tmp", "pw")
+	f := touchidtest.NewFake()
+	f.Items["tmp"] = "pw"
+	e.deps.Keyring = f
+	m := New(e.deps, Options{})
+	press(m, k("x"), k("y"))
+	if names, _ := e.store.List(); len(names) != 0 {
+		t.Fatalf("repo not deleted: %v", names)
+	}
+	if f.Enabled("tmp") {
+		t.Fatal("item kept after delete")
+	}
 }

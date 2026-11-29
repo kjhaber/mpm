@@ -36,10 +36,12 @@ func (a *app) tuiCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			keyring, _ := a.unlocker() // nil (no Touch ID) if settings fail; a.store() above already checked them
 			m := tui.New(tui.Deps{
 				Store:       st,
 				Clip:        a.clip,
 				EnvPassword: a.env("MPM_PASSWORD"),
+				Keyring:     keyring,
 				StatePath:   config.ResolvePaths(a.env).State,
 				RunEditor:   runEditor(a.env),
 			}, tui.Options{Repo: repo, Secret: secret, Resume: resume})

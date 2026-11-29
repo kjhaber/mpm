@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/kjhaber/mpm/internal/cli"
 	"github.com/kjhaber/mpm/internal/pwgen"
 	"github.com/kjhaber/mpm/internal/vault"
 )
@@ -43,11 +44,19 @@ func (m *Model) knownPassword(repo string) (string, bool) {
 	return "", false
 }
 
-// withPassword calls fn with the repo's password, prompting if it isn't known yet.
+// withPassword calls fn with the repo's password, from Touch ID or a prompt
+// if it isn't known yet.
 func (m *Model) withPassword(repo string, fn func(pw string)) {
 	if pw, ok := m.knownPassword(repo); ok {
 		fn(pw)
 		return
+	}
+	if k := m.deps.Keyring; k != nil && k.Enabled(repo) {
+		if pw, err := k.Get(repo); err == nil {
+			m.fromKeyring[repo] = true
+			fn(pw)
+			return
+		}
 	}
 	m.ask("Password for "+repo+": ", true, fn)
 }
@@ -61,6 +70,11 @@ func (m *Model) openRepo(repo, pw string) {
 	if err != nil {
 		delete(m.passwords, repo)
 		m.msg = errText(err)
+		if m.fromKeyring[repo] && errors.Is(err, errBadPassword) {
+			delete(m.fromKeyring, repo)
+			_ = m.deps.Keyring.Remove(repo)
+			m.msg = cli.RejectedNotice(repo)
+		}
 		m.nextScreen, m.startSecret = screenSecrets, ""
 		if errors.Is(err, errBadPassword) {
 			m.ask("Password for "+repo+": ", true, func(pw string) { m.openRepo(repo, pw) })
@@ -163,6 +177,9 @@ func (m *Model) deleteRepo(name string) {
 			return
 		}
 		delete(m.passwords, name)
+		if m.deps.Keyring != nil {
+			_ = m.deps.Keyring.Remove(name)
+		}
 		m.reload()
 		m.msg = "deleted " + name
 	})
