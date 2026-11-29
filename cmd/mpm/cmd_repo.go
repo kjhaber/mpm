@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/kjhaber/mpm/internal/vault"
@@ -71,13 +72,14 @@ func (a *app) repoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			tid := a.touchIDEnabled(name)
 			if f == "json" {
 				return printJSON(cmd.OutOrStdout(), map[string]any{
-					"name": name, "fields": h.Repo.Fields, "secrets": len(h.Repo.Secrets),
+					"name": name, "fields": h.Repo.Fields, "secrets": len(h.Repo.Secrets), "touchid": tid,
 				})
 			}
 			w := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(w, "repo: %s\nsecrets: %d\nfields:\n", name, len(h.Repo.Secrets))
+			_, _ = fmt.Fprintf(w, "repo: %s\nsecrets: %d\ntouchid: %s\nfields:\n", name, len(h.Repo.Secrets), onOff(tid))
 			for _, fld := range h.Repo.Fields {
 				req, _ := h.Repo.GetAttrib(fld.Name, "required")
 				pat, _ := h.Repo.GetAttrib(fld.Name, "pattern")
@@ -105,7 +107,13 @@ func (a *app) repoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return st.Delete(name, pw)
+			if err := st.Delete(name, pw); err != nil {
+				return a.rejected(name, err)
+			}
+			if k, err := a.unlocker(); err == nil {
+				return k.Remove(name)
+			}
+			return nil
 		},
 	}
 	del.Flags().StringVar(&delName, "repo", "", "repository name")
@@ -133,7 +141,7 @@ func (a *app) repoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return st.Copy(copyFrom, fromPw, copyName, toPw, include)
+			return a.rejected(copyFrom, st.Copy(copyFrom, fromPw, copyName, toPw, include))
 		},
 	}
 	cp.Flags().StringVar(&copyName, "repo", "", "name of the new repository")
@@ -142,6 +150,74 @@ func (a *app) repoCmd() *cobra.Command {
 	_ = cp.MarkFlagRequired("repo")
 	_ = cp.MarkFlagRequired("from")
 
-	repo.AddCommand(list, create, show, del, cp)
+	repo.AddCommand(list, create, show, del, cp, a.touchIDCmd())
 	return repo
+}
+
+func (a *app) touchIDCmd() *cobra.Command {
+	tid := &cobra.Command{Use: "touchid", Short: "Unlock a repository with Touch ID (macOS)"}
+
+	var enableName string
+	enable := &cobra.Command{
+		Use: "enable", Short: "Store the repository password in the Keychain for Touch ID", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			name, err := a.repoName(enableName)
+			if err != nil {
+				return err
+			}
+			k, err := a.unlocker()
+			if err != nil {
+				return err
+			}
+			if !k.Available() {
+				return errors.New("Touch ID is not available on this machine or build") //nolint:staticcheck // "Touch ID" is a proper noun
+			}
+			st, err := a.store()
+			if err != nil {
+				return err
+			}
+			pw, err := a.passwords().Typed(name)
+			if err != nil {
+				return err
+			}
+			if _, err := st.Open(name, pw); err != nil {
+				return fmt.Errorf("repository %q: %w", name, err)
+			}
+			return k.Set(name, pw)
+		},
+	}
+	enable.Flags().StringVar(&enableName, "repo", "", "repository name")
+
+	var disableName string
+	disable := &cobra.Command{
+		Use: "disable", Short: "Remove the repository password from the Keychain", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			name, err := a.repoName(disableName)
+			if err != nil {
+				return err
+			}
+			k, err := a.unlocker()
+			if err != nil {
+				return err
+			}
+			return k.Remove(name)
+		},
+	}
+	disable.Flags().StringVar(&disableName, "repo", "", "repository name")
+
+	tid.AddCommand(enable, disable)
+	return tid
+}
+
+// touchIDEnabled reports whether Touch ID unlock is set up for the repository.
+func (a *app) touchIDEnabled(name string) bool {
+	k, err := a.unlocker()
+	return err == nil && k.Enabled(name)
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }

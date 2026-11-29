@@ -14,6 +14,7 @@ import (
 	"github.com/kjhaber/mpm/internal/clip"
 	"github.com/kjhaber/mpm/internal/config"
 	"github.com/kjhaber/mpm/internal/crypt"
+	"github.com/kjhaber/mpm/internal/touchid"
 	"github.com/kjhaber/mpm/internal/vault"
 )
 
@@ -24,6 +25,7 @@ type app struct {
 	crypter crypt.Crypter
 	clip    clip.Clipboard
 	prompt  func(label string) (string, error)
+	keyring func(root string) touchid.Unlocker
 
 	pw *cli.PasswordSource
 }
@@ -35,6 +37,7 @@ func newApp() *app {
 		crypter: crypt.NewOpenSSL(),
 		clip:    clip.Detect(exec.LookPath, runtime.GOOS, nil),
 		prompt:  cli.TTYPrompt,
+		keyring: func(root string) touchid.Unlocker { return touchid.New(root) },
 	}
 }
 
@@ -51,8 +54,32 @@ func (a *app) store() (*vault.Store, error) {
 func (a *app) passwords() *cli.PasswordSource {
 	if a.pw == nil {
 		a.pw = &cli.PasswordSource{Env: a.env, Prompt: a.prompt}
+		if k, err := a.unlocker(); err == nil {
+			a.pw.Keyring = k
+		}
 	}
 	return a.pw
+}
+
+// unlocker returns the Touch ID keyring for the configured repository root.
+func (a *app) unlocker() (touchid.Unlocker, error) {
+	s, err := a.settings()
+	if err != nil {
+		return nil, err
+	}
+	return a.keyring(s.Root), nil
+}
+
+// rejected adds a notice to a wrong-password error when the password came
+// from Touch ID (and has now been removed from the Keychain).
+func (a *app) rejected(name string, err error) error {
+	if !errors.Is(err, crypt.ErrBadPassword) {
+		return err
+	}
+	if n := a.passwords().Rejected(name); n != "" {
+		return fmt.Errorf("%w; %s", err, n)
+	}
+	return err
 }
 
 // repoName resolves --repo, falling back to the default repository setting.
@@ -102,7 +129,7 @@ func (a *app) open(repoFlag string) (string, *vault.Handle, error) {
 	}
 	h, err := st.Open(name, pw)
 	if err != nil {
-		return "", nil, fmt.Errorf("repository %q: %w", name, err)
+		return "", nil, a.rejected(name, fmt.Errorf("repository %q: %w", name, err))
 	}
 	return name, h, nil
 }

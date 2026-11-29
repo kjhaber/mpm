@@ -10,6 +10,8 @@ import (
 
 	"github.com/kjhaber/mpm/internal/clip"
 	"github.com/kjhaber/mpm/internal/crypt"
+	"github.com/kjhaber/mpm/internal/touchid"
+	"github.com/kjhaber/mpm/internal/touchid/touchidtest"
 )
 
 type fakeClip struct{ val string }
@@ -20,6 +22,7 @@ type testEnv struct {
 	t       *testing.T
 	a       *app
 	clip    *fakeClip
+	fake    *touchidtest.Fake
 	prompts []string // answers consumed by hidden prompts
 	vars    map[string]string
 }
@@ -27,13 +30,14 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
-	e := &testEnv{t: t, clip: &fakeClip{}, vars: map[string]string{
+	e := &testEnv{t: t, clip: &fakeClip{}, fake: touchidtest.NewFake(), vars: map[string]string{
 		"HOME": dir, "XDG_CONFIG_HOME": dir + "/cfg", "MPM_ROOT": dir + "/repos", "MPM_PASSWORD": "pw",
 	}}
 	e.a = &app{
 		env:     func(k string) string { return e.vars[k] },
 		crypter: crypt.NewOpenSSL(),
 		clip:    e.clip,
+		keyring: func(string) touchid.Unlocker { return e.fake },
 		prompt: func(string) (string, error) {
 			if len(e.prompts) == 0 {
 				return "", errors.New("unexpected prompt")
@@ -509,5 +513,81 @@ func TestPwgenStoreErrors(t *testing.T) {
 	_ = e.mustFail("pwgen", "--repo", "r", "--secret", "x", "--field", "pin", "--length", "4", "--no-lower", "--no-upper", "--no-symbols")
 	if got := e.must("secret", "list", "--repo", "r"); got != "" {
 		t.Fatalf("secret list: %q", got)
+	}
+}
+
+func TestTouchIDEnableDisable(t *testing.T) {
+	e := newTestEnv(t)
+	e.must("repo", "create", "--repo", "r")
+	if got := e.must("repo", "show", "--repo", "r"); !strings.Contains(got, "touchid: off") {
+		t.Fatalf("show: %q", got)
+	}
+	e.must("repo", "touchid", "enable", "--repo", "r")
+	if e.fake.Items["r"] != "pw" {
+		t.Fatalf("stored %q", e.fake.Items["r"])
+	}
+	if got := e.must("repo", "show", "--repo", "r"); !strings.Contains(got, "touchid: on") {
+		t.Fatalf("show: %q", got)
+	}
+	if got := e.must("repo", "show", "--repo", "r", "--format", "json"); !strings.Contains(got, `"touchid":true`) {
+		t.Fatalf("show json: %q", got)
+	}
+	e.must("repo", "touchid", "disable", "--repo", "r")
+	if e.fake.Enabled("r") {
+		t.Fatal("still enabled")
+	}
+	e.must("repo", "touchid", "disable", "--repo", "r")
+}
+
+func TestTouchIDEnableUnavailable(t *testing.T) {
+	e := newTestEnv(t)
+	e.must("repo", "create", "--repo", "r")
+	e.fake.Avail = false
+	if err := e.mustFail("repo", "touchid", "enable", "--repo", "r"); err.Error() != "Touch ID is not available on this machine or build" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestTouchIDEnableWrongPassword(t *testing.T) {
+	e := newTestEnv(t)
+	e.must("repo", "create", "--repo", "r")
+	delete(e.vars, "MPM_PASSWORD")
+	e.prompts = []string{"nope"}
+	if err := e.mustFail("repo", "touchid", "enable", "--repo", "r"); !errors.Is(err, crypt.ErrBadPassword) {
+		t.Fatalf("got %v", err)
+	}
+	if e.fake.Enabled("r") {
+		t.Fatal("wrong password stored")
+	}
+}
+
+func TestTouchIDUnlockWithoutPrompt(t *testing.T) {
+	e := newTestEnv(t)
+	e.must("repo", "create", "--repo", "r")
+	e.fake.Items["r"] = "pw"
+	delete(e.vars, "MPM_PASSWORD")
+	e.must("secret", "list", "--repo", "r")
+}
+
+func TestTouchIDStalePasswordRemoved(t *testing.T) {
+	e := newTestEnv(t)
+	e.must("repo", "create", "--repo", "r")
+	e.fake.Items["r"] = "old"
+	delete(e.vars, "MPM_PASSWORD")
+	if err := e.mustFail("secret", "list", "--repo", "r"); !strings.Contains(err.Error(), "was rejected and has been removed") {
+		t.Fatalf("got %v", err)
+	}
+	if e.fake.Enabled("r") {
+		t.Fatal("stale item kept")
+	}
+}
+
+func TestRepoDeleteRemovesTouchID(t *testing.T) {
+	e := newTestEnv(t)
+	e.must("repo", "create", "--repo", "r")
+	e.must("repo", "touchid", "enable", "--repo", "r")
+	e.must("repo", "delete", "--repo", "r")
+	if e.fake.Enabled("r") {
+		t.Fatal("item kept after delete")
 	}
 }
