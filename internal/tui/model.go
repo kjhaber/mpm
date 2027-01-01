@@ -77,6 +77,8 @@ type Model struct {
 	items  []string
 	cursor int
 	query  string
+	offset int // first visible list row; View keeps it following the cursor
+	height int // terminal rows; 0 until the first WindowSizeMsg
 
 	filterInput  textinput.Model
 	promptInput  textinput.Model
@@ -223,6 +225,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq == m.revealSeq {
 			m.revealed = false
 		}
+	case tea.WindowSizeMsg:
+		m.height = msg.Height
 	case editDoneMsg:
 		m.finishEdit(msg.err)
 	case tea.KeyMsg:

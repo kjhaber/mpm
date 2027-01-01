@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -986,4 +987,109 @@ func TestDeleteRepoStaleTouchIDRemovedAndReprompts(t *testing.T) {
 	if names, _ := e.store.List(); len(names) != 0 {
 		t.Fatalf("repo not deleted: %v", names)
 	}
+}
+
+// openMany opens repo "web" holding secrets s00..s(n-1) in a terminal of the given size.
+func openMany(t *testing.T, e *env, n, width, height int) *Model {
+	t.Helper()
+	e.seed()
+	h, _ := e.store.Open("web", "pw")
+	delete(h.Repo.Secrets, "gh")
+	for i := range n {
+		_ = h.Repo.SetSecret(fmt.Sprintf("s%02d", i), map[string]string{"user": "u"})
+	}
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	e.deps.EnvPassword = "pw"
+	m := New(e.deps, Options{Repo: "web"})
+	press(m, tea.WindowSizeMsg{Width: width, Height: height})
+	return m
+}
+
+// viewRows is how many terminal rows bubbletea uses for the view: one per "\n"-separated line.
+func viewRows(m *Model) int { return len(strings.Split(m.View(), "\n")) }
+
+func mustFit(t *testing.T, m *Model, height int) {
+	t.Helper()
+	if r := viewRows(m); r > height {
+		t.Fatalf("view uses %d rows, terminal has %d:\n%s", r, height, m.View())
+	}
+	mustContain(t, m, "mpm › web")
+	mustContain(t, m, "enter open")
+}
+
+func TestLongListFitsTerminalWithHeaderAndFooter(t *testing.T) {
+	e := newEnv(t)
+	m := openMany(t, e, 30, 100, 10)
+	mustFit(t, m, 10)
+	mustContain(t, m, "> s00")
+	mustNotContain(t, m, "s29")
+	mustContain(t, m, "↓")
+	mustNotContain(t, m, "↑")
+}
+
+func TestLongListScrollsWithCursor(t *testing.T) {
+	e := newEnv(t)
+	m := openMany(t, e, 30, 100, 10)
+	for range 15 {
+		press(m, k("j"))
+	}
+	mustFit(t, m, 10)
+	mustContain(t, m, "> s15")
+	mustNotContain(t, m, "s00")
+	mustContain(t, m, "↑")
+	mustContain(t, m, "↓")
+
+	for range 20 {
+		press(m, k("j"))
+	}
+	mustFit(t, m, 10)
+	mustContain(t, m, "> s29")
+	mustNotContain(t, m, "↓")
+
+	// Moving back up within the window does not scroll; past the top does.
+	press(m, k("k"))
+	mustContain(t, m, "s29")
+	for range 29 {
+		press(m, k("k"))
+	}
+	mustFit(t, m, 10)
+	mustContain(t, m, "> s00")
+	mustNotContain(t, m, "↑")
+}
+
+func TestLongListFitsWhilePromptingAndFiltering(t *testing.T) {
+	e := newEnv(t)
+	m := openMany(t, e, 30, 100, 10)
+	for range 20 {
+		press(m, k("j"))
+	}
+	press(m, k("x")) // confirm line joins the footer
+	mustFit(t, m, 10)
+	mustContain(t, m, "> s20")
+	press(m, esc)
+
+	press(m, k("/"))
+	typ(m, "s1")
+	mustFit(t, m, 10)
+	mustContain(t, m, "> s1")
+}
+
+func TestLongListFollowsResize(t *testing.T) {
+	e := newEnv(t)
+	m := openMany(t, e, 30, 100, 10)
+	press(m, tea.WindowSizeMsg{Width: 100, Height: 40})
+	mustFit(t, m, 40)
+	mustContain(t, m, "s29")
+	mustNotContain(t, m, "↓")
+}
+
+func TestTinyTerminalStillShowsCursorRow(t *testing.T) {
+	e := newEnv(t)
+	m := openMany(t, e, 30, 100, 3)
+	for range 5 {
+		press(m, k("j"))
+	}
+	mustContain(t, m, "> s05")
 }

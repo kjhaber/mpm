@@ -73,23 +73,26 @@ func (m *Model) promptIndicator() string {
 	return " " + okStyle.Render("✓")
 }
 
-func (m *Model) View() string {
+// listWindow returns the [start, end) slice of n list rows to draw when fit rows
+// are available, scrolling the persistent offset just enough to keep the cursor
+// in view. fit <= 0 means the terminal size is unknown: draw everything.
+func (m *Model) listWindow(n, fit int) (start, end int) {
+	if fit <= 0 || n <= fit {
+		m.offset = 0
+		return 0, n
+	}
+	if m.cursor < m.offset {
+		m.offset = m.cursor
+	}
+	if m.cursor >= m.offset+fit {
+		m.offset = m.cursor - fit + 1
+	}
+	m.offset = min(max(m.offset, 0), n-fit)
+	return m.offset, m.offset + fit
+}
+
+func (m *Model) footer() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render(m.title()) + "\n\n")
-
-	vis := m.visible()
-	if len(vis) == 0 {
-		b.WriteString(hintStyle.Render("  (nothing here)") + "\n")
-	}
-	for i, idx := range vis {
-		if i == m.cursor {
-			b.WriteString(cursorStyle.Render("> "+m.row(m.items[idx])) + "\n")
-		} else {
-			b.WriteString("  " + m.row(m.items[idx]) + "\n")
-		}
-	}
-	b.WriteString("\n")
-
 	switch m.mode {
 	case modePrompt:
 		b.WriteString(m.promptLabel + m.promptInput.View() + m.promptIndicator() + "\n")
@@ -105,6 +108,45 @@ func (m *Model) View() string {
 	if m.msg != "" {
 		b.WriteString(msgStyle.Render(m.msg) + "\n")
 	}
-	b.WriteString(hintStyle.Render(m.hints()) + "\n")
+	b.WriteString(hintStyle.Render(m.hints()))
+	return b.String()
+}
+
+// View draws title, list and footer. With a known terminal height the list is
+// windowed so title and footer stay on screen; the spacer lines around the list
+// become "↑/↓ N more" markers when rows are hidden. There is no trailing newline:
+// bubbletea would spend a terminal row on it.
+func (m *Model) View() string {
+	var b strings.Builder
+	title := titleStyle.Render(m.title())
+	footer := m.footer()
+	b.WriteString(title + "\n")
+
+	vis := m.visible()
+	fit := 0
+	if m.height > 0 {
+		// title, spacer above the list, spacer below it, footer
+		fit = max(m.height-lipgloss.Height(title)-2-lipgloss.Height(footer), 1)
+	}
+	start, end := m.listWindow(len(vis), fit)
+	if start > 0 {
+		b.WriteString(hintStyle.Render(fmt.Sprintf("  ↑ %d more", start)))
+	}
+	b.WriteString("\n")
+	if len(vis) == 0 {
+		b.WriteString(hintStyle.Render("  (nothing here)") + "\n")
+	}
+	for i := start; i < end; i++ {
+		row := m.row(m.items[vis[i]])
+		if i == m.cursor {
+			b.WriteString(cursorStyle.Render("> "+row) + "\n")
+		} else {
+			b.WriteString("  " + row + "\n")
+		}
+	}
+	if end < len(vis) {
+		b.WriteString(hintStyle.Render(fmt.Sprintf("  ↓ %d more", len(vis)-end)))
+	}
+	b.WriteString("\n" + footer)
 	return b.String()
 }
